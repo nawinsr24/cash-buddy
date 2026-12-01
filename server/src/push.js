@@ -38,7 +38,7 @@ async function accessToken(account, now) {
 }
 
 /** Nudges every other phone in the group. Never lets a failure matter. */
-export async function nudge(env, group, sender, now = Date.now()) {
+export async function nudge(env, group, sender, now = Date.now(), body = 'Your shared group has something new.') {
   try {
     if (!env.FCM_SERVICE_ACCOUNT) return;
     const { results } = await env.DB.prepare(
@@ -55,7 +55,7 @@ export async function nudge(env, group, sender, now = Date.now()) {
           body: JSON.stringify({
             message: {
               token: row.token,
-              notification: { title: 'Cash++', body: 'Your shared group has something new.' },
+              notification: { title: 'Cash++', body },
               data: { kind: 'group' },
               android: { collapse_key: 'group' },
             },

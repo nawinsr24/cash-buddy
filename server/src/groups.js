@@ -16,6 +16,15 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
 });
 
+/** Return only this signed-in account's opaque memberships for recovery. */
+export async function mine(env, account) {
+  const { results } = await env.DB.prepare(
+    'SELECT group_id AS groupId, member_id AS memberId FROM members ' +
+    'WHERE account_id = ? ORDER BY group_id, member_id',
+  ).bind(account).all();
+  return json({ homes: results });
+}
+
 const hex = (buf) => [...new Uint8Array(buf)]
   .map((b) => b.toString(16).padStart(2, '0')).join('');
 const sha = async (s) => hex(
@@ -48,7 +57,9 @@ export async function groups(request, env, url, who) {
       if (!found || found.join_hash !== hash) return json({ error: 'no' }, 403);
       if (path === 'join') {
         if (found.join_until < now) return json({ error: 'invite expired' }, 410);
-        const n = await q('SELECT COUNT(*) AS n FROM members WHERE group_id = ?', group).first();
+        // Reclaiming this account's existing member id must not count as a
+        // seventh seat when a full home is being restored after reinstall.
+        const n = await q('SELECT COUNT(*) AS n FROM members WHERE group_id = ? AND member_id <> ?', group, member).first();
         if (n.n >= MAX_MEMBERS) return json({ error: 'full' }, 409);
       }
     }
@@ -64,12 +75,15 @@ export async function groups(request, env, url, who) {
 
   switch (path) {
     case 'create':
+      return json({ ok: true });
     case 'join':
+      await nudge(env, group, member, now, 'A member joined your shared home.');
       return json({ ok: true });
     case 'invite': // opens the invitation for another day
       await q('UPDATE groups SET join_until = ? WHERE id = ?', now + INVITE, group).run();
       return json({ ok: true });
     case 'leave':
+      await nudge(env, group, member, now, 'A member left your shared home.');
       await q('DELETE FROM members WHERE group_id = ? AND member_id = ?', group, member).run();
       await q('DELETE FROM waiting WHERE group_id = ? AND member_id = ?', group, member).run();
       await q('DELETE FROM push WHERE group_id = ? AND member_id = ?', group, member).run();

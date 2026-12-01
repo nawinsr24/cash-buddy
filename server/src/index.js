@@ -2,7 +2,7 @@
 // nobody else can block or unblock a phone. Signing in with Google links the
 // phone to an account, so that a block survives reinstalling.
 import { verifyGoogleToken } from './google.js';
-import { groups } from './groups.js';
+import { groups, mine } from './groups.js';
 
 /** Install IDs the app makes. Anything else is refused. */
 const DEVICE = /^in_[A-Za-z0-9_-]{6,64}$/;
@@ -184,6 +184,11 @@ export default {
     }
     if (url.pathname === '/renew' && request.method === 'POST') {
       return renew(request, env);
+    }
+    if (url.pathname === '/group/mine') {
+      if (request.method !== 'GET') return json({ error: 'method not allowed' }, 405);
+      const who = await sessionAccount(request, env);
+      return who ? mine(env, who) : json({ error: 'sign in' }, 401);
     }
     if (url.pathname.startsWith('/group/')) {
       const who = await sessionAccount(request, env);
