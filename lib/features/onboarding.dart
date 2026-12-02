@@ -37,6 +37,22 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
     Money.configure();
     _lang = L10n.lang;
     _cur = Money.code;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _resumeProfile());
+  }
+
+  Future<void> _resumeProfile() async {
+    final repo = ref.read(repoProvider);
+    if (await repo.getSetting('profilePending') != '1' || !mounted) return;
+    _name.text = (await repo.getSetting('profileName') ?? '').trim();
+    _mobile.text = (await repo.getSetting('profileMobile') ?? '').trim();
+    _email.text =
+        (await repo.getSetting('profileEmail') ??
+                await repo.getSetting('accountEmail') ??
+                '')
+            .trim();
+    if (!mounted) return;
+    setState(() => _restoredNeedsProfile = true);
+    _go(1);
   }
 
   int _step = 0;
@@ -47,11 +63,12 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   bool _saving = false;
   bool _signingIn = false;
   bool _restoring = false;
+  bool _restoredNeedsProfile = false;
   String? _welcome;
   String? _signedInAs; // Google account chosen during setup (Online Mode)
   static const _steps = 3;
   // steps: 0 start (language, currency, Google or offline), 1 your details
-  // (offline only), 2 your money. Budget, bank messages, family and the
+  // (all users), 2 your money. Budget, bank messages, family and the
   // reminder are offered on Home afterwards ("Finish setting up").
   String _lang = 'en';
   String _cur = 'INR';
@@ -65,9 +82,14 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   bool get _needsTick => ref.read(accountProvider) != null;
 
   bool get _detailsOk {
+    if (_name.text.trim().isEmpty) return false;
     final m = _mobile.text.replaceAll(RegExp(r'[^0-9]'), '');
     final e = _email.text.trim();
-    return m.length >= 10 || RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(e);
+    final hasMobile = _mobile.text.trim().isNotEmpty;
+    final hasEmail = e.isNotEmpty;
+    return (hasMobile || hasEmail) &&
+        (!hasMobile || (m.length >= 7 && m.length <= 15)) &&
+        (!hasEmail || RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(e));
   }
 
   bool get _canNext => switch (_step) {
@@ -97,7 +119,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       return;
     }
     if (_signedInAs != null) {
-      _go(2);
+      _go(1);
       return;
     }
     final sync = ref.read(syncServiceProvider);
@@ -128,6 +150,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       return;
     }
     setState(() => _signedInAs = r.email ?? 'your Google account');
+    if (r.email != null) _email.text = r.email!;
     // the same sign-in also covers home sharing, so it is not asked again
     final account = ref.read(accountProvider);
     if (account != null && sync.lastIdToken != null) {
@@ -157,6 +180,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       );
       if (restore == true) {
         if (!mounted) return;
+        await ref.read(repoProvider).setSetting('profilePending', '1');
         setState(() => _restoring = true);
         final res = await sync.restoreFromDrive();
         if (!mounted) return;
@@ -174,10 +198,29 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
           );
           await Future<void>.delayed(const Duration(milliseconds: 1700));
           if (!mounted) return;
+          _name.text = (await repo.getSetting('profileName') ?? '').trim();
+          _mobile.text = (await repo.getSetting('profileMobile') ?? '').trim();
+          _email.text = (await repo.getSetting('profileEmail') ?? r.email ?? '')
+              .trim();
+          if (!_detailsOk) {
+            setState(() {
+              _restoring = false;
+              _restoredNeedsProfile = true;
+              _welcome = null;
+            });
+            _go(1);
+            return;
+          }
+          await repo.setSetting('profileEmail', _email.text);
+          await repo.setSetting('profilePending', '0');
           ref.invalidate(settingsProvider); // opens the app, already set up
           return;
         }
         setState(() => _restoring = false);
+        if (!await ref.read(repoProvider).isOnboarded) {
+          await ref.read(repoProvider).setSetting('profilePending', '0');
+        }
+        if (!mounted) return;
         toast(context, 'Could not restore: ${res.error}');
         return;
       }
@@ -194,23 +237,35 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
         }
       }
     }
-    if (mounted) _go(2);
+    if (mounted) _go(1);
   }
 
   void _go(int s) {
     setState(() => _step = s);
-    _page.animateToPage(
-      s,
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOutCubic,
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_page.hasClients) return;
+      _page.animateToPage(
+        s,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   Future<void> _finish() async {
+    if (!_detailsOk) {
+      _go(1);
+      toast(context, 'Add your name and either a mobile number or email.');
+      return;
+    }
     setState(() => _saving = true);
     final cash = Money.parse(_cash.text.isEmpty ? '0' : _cash.text) ?? 0;
     final bank = Money.parse(_bank.text.isEmpty ? '0' : _bank.text) ?? 0;
     try {
+      final repo = ref.read(repoProvider);
+      await repo.setSetting('profileName', _name.text.trim());
+      await repo.setSetting('profileMobile', _mobile.text.trim());
+      await repo.setSetting('profileEmail', _email.text.trim());
       await ref
           .read(repoProvider)
           .completeOnboarding(
@@ -219,14 +274,9 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
             openingCashMinor: cash,
             openingBankMinor: bank,
           );
-      final repo = ref.read(repoProvider);
       await repo.setSetting('language', _lang);
       await repo.setSetting('currency', _cur);
-      if (_dataMode == 'offline') {
-        await repo.setSetting('profileName', _name.text.trim());
-        await repo.setSetting('profileMobile', _mobile.text.trim());
-        await repo.setSetting('profileEmail', _email.text.trim());
-      }
+      await repo.setSetting('profilePending', '0');
       if (_dataMode == 'offline' && _signedInAs != null) {
         // changed their mind after signing in: sign out again
         await ref.read(syncServiceProvider).goOffline();
@@ -240,6 +290,24 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       if (mounted) {
         setState(() => _saving = false);
         toast(context, 'Could not finish setup: $e');
+      }
+    }
+  }
+
+  Future<void> _saveRestoredProfile() async {
+    if (!_detailsOk) return;
+    setState(() => _saving = true);
+    try {
+      final repo = ref.read(repoProvider);
+      await repo.setSetting('profileName', _name.text.trim());
+      await repo.setSetting('profileMobile', _mobile.text.trim());
+      await repo.setSetting('profileEmail', _email.text.trim());
+      await repo.setSetting('profilePending', '0');
+      ref.invalidate(settingsProvider);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        toast(context, 'Could not save your details: $e');
       }
     }
   }
@@ -288,20 +356,14 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
               padding: const EdgeInsets.all(Sp.x6),
               child: Row(
                 children: [
-                  if (_step > 0)
+                  if (_step > 0 && !_restoredNeedsProfile)
                     Padding(
                       padding: const EdgeInsets.only(right: Sp.x3),
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(56, 52),
                         ),
-                        onPressed: _saving
-                            ? null
-                            : () => _go(
-                                _step == 2 && _dataMode == 'online'
-                                    ? 0
-                                    : _step - 1,
-                              ),
+                        onPressed: _saving ? null : () => _go(_step - 1),
                         child: const Icon(Icons.arrow_back),
                       ),
                     ),
@@ -312,7 +374,9 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                       child: FilledButton(
                         onPressed: !_canNext || _saving
                             ? null
-                            : (_step == _steps - 1
+                            : (_restoredNeedsProfile && _step == 1
+                                  ? _saveRestoredProfile
+                                  : _step == _steps - 1
                                   ? _finish
                                   : () => _go(_step + 1)),
                         child: Text(
@@ -469,12 +533,12 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   Widget _detailsPage() => ListView(
     padding: const EdgeInsets.symmetric(horizontal: Sp.x6),
     children: [
-      _header(tr('Your details'), tr('Mobile or email is needed.')),
+      _header(tr('Your details'), tr('Name and mobile or email are needed.')),
       TextField(
         controller: _name,
         textCapitalization: TextCapitalization.words,
         autofillHints: const [AutofillHints.name],
-        decoration: InputDecoration(labelText: tr('Name')),
+        decoration: InputDecoration(labelText: tr('Name (required)')),
         onChanged: (_) => setState(() {}),
       ),
       const SizedBox(height: Sp.x4),
@@ -482,7 +546,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
         controller: _mobile,
         keyboardType: TextInputType.phone,
         autofillHints: const [AutofillHints.telephoneNumber],
-        decoration: InputDecoration(labelText: tr('Mobile')),
+        decoration: InputDecoration(labelText: tr('Mobile (or email)')),
         onChanged: (_) => setState(() {}),
       ),
       const SizedBox(height: Sp.x4),
@@ -491,7 +555,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
         keyboardType: TextInputType.emailAddress,
         autofillHints: const [AutofillHints.email],
         decoration: InputDecoration(
-          labelText: tr('Email'),
+          labelText: tr('Email (or mobile)'),
           hintText: 'you@example.com',
         ),
         onChanged: (_) => setState(() {}),

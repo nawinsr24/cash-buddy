@@ -165,8 +165,12 @@ class _GroupPageState extends ConsumerState<GroupPage> {
       if (code == '' && mounted) code = await _ask('Invite code');
       if (code == null || !mounted) return;
     }
-    final name = await _ask('Your name');
-    if (name == null) return;
+    final repo = ref.read(repoProvider);
+    // Onboarding collects this once. Older installs without a saved profile
+    // get a one-time fallback so they can still link their home.
+    final savedName = (await repo.getSetting('profileName') ?? '').trim();
+    final name = savedName.isNotEmpty ? savedName : await _ask('Your name');
+    if (name == null || name.trim().isEmpty) return;
     await _attempt(() async {
       if (!mounted) return;
       final earlier = await _askEarlier();

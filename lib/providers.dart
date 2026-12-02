@@ -48,6 +48,7 @@ T _tick<T>(Ref ref, T Function() f) {
 
 class AppSettings {
   final bool onboarded;
+  final bool profilePending;
   final String accountMode; // combined | split
   final String dataMode; // offline | online
   final bool smsEnabled;
@@ -72,6 +73,7 @@ class AppSettings {
   final String? lastSyncError;
   const AppSettings({
     this.onboarded = false,
+    this.profilePending = false,
     this.accountMode = 'combined',
     this.dataMode = 'offline',
     this.smsEnabled = false,
@@ -100,6 +102,7 @@ final settingsProvider = FutureProvider.autoDispose<AppSettings>((ref) async {
   final err = await g('lastSyncError');
   return AppSettings(
     onboarded: await g('onboarded') == '1',
+    profilePending: await g('profilePending') == '1',
     accountMode: await g('accountMode') ?? 'combined',
     dataMode: await g('dataMode') ?? 'offline',
     smsEnabled: await g('smsEnabled') == '1',

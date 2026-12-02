@@ -31,7 +31,7 @@ class CashBuddyApp extends ConsumerWidget {
     return MaterialApp(
       // Changing language or currency rebuilds the whole app once. During
       // first-run setup the wizard keeps its own state, so no key then.
-      key: set != null && set.onboarded
+      key: set != null && set.onboarded && !set.profilePending
           ? ValueKey('${set.language}-${set.currency}')
           : null,
       locale: L10n.locale,
@@ -46,7 +46,7 @@ class CashBuddyApp extends ConsumerWidget {
       // on every database write, and replacing the app would rebuild the
       // whole UI (and re-lock it) each time.
       home: s.hasValue
-          ? (s.value!.onboarded
+          ? (s.value!.onboarded && !s.value!.profilePending
                 ? const AccessGate(
                     child: AppLockGate(child: GroupKeeper(child: Shell())),
                   )

@@ -56,6 +56,9 @@ void main() {
       await tapText(tester, 'Continue with Google');
       await settle(tester);
       expect(asked, 1);
+      expect(find.text('Your details'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'Asha');
+      await tapText(tester, 'Continue');
       expect(find.text('How do you keep money?'), findsOneWidget);
       await tapText(tester, 'One balance');
       await tester.enterText(find.byType(TextField).first, '1000');
@@ -65,6 +68,10 @@ void main() {
       await settle(tester);
       expect(await tester.runAsync(() => env.repo.dataMode), 'online');
       expect(await tester.runAsync(() => env.repo.isOnboarded), isTrue);
+      expect(
+        await tester.runAsync(() => env.repo.getSetting('profileName')),
+        'Asha',
+      );
       // the first sync went out
       expect(remote.files.keys.any((k) => k.startsWith('seg/')), isTrue);
     },
@@ -127,7 +134,14 @@ void main() {
     for (var i = 0; i < 4; i++) {
       await settle(tester);
     }
+    expect(find.text('Your details'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Asha');
+    await tapText(tester, 'Continue');
     expect(await tester.runAsync(() => env.repo.isOnboarded), isTrue);
+    expect(
+      await tester.runAsync(() => env.repo.getSetting('profileName')),
+      'Asha',
+    );
     expect(await tester.runAsync(() => env.repo.dataMode), 'online');
     expect(await tester.runAsync(() => env.repo.accountMode), 'split');
     expect(
@@ -152,6 +166,9 @@ void main() {
     await tapText(tester, 'Continue with Google');
     await settle(tester);
     await tapText(tester, 'Start fresh');
+    expect(find.text('Your details'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Asha');
+    await tapText(tester, 'Continue');
     expect(find.text('How do you keep money?'), findsOneWidget);
   });
 
@@ -165,4 +182,33 @@ void main() {
     expect(find.text('Your details'), findsOneWidget);
     expect(asked, 0);
   });
+
+  testWidgets(
+    'an interrupted restore resumes required profile details without resetting money',
+    (tester) async {
+      late TestEnv env;
+      await tester.runAsync(() async {
+        env = await newEnv(opening: 420000);
+        await env.repo.setSetting('profilePending', '1');
+        await env.repo.setSetting('accountEmail', 'me@gmail.com');
+      });
+      addTearDown(() => tester.runAsync(() => env.db.close()));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [repoProvider.overrideWithValue(env.repo)],
+          child: const CashBuddyApp(),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('Your details'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'Asha');
+      await tapText(tester, 'Continue');
+      expect(find.text('TOTAL BALANCE'), findsOneWidget);
+      expect(await tester.runAsync(() => env.repo.totalBalance()), 420000);
+      expect(
+        await tester.runAsync(() => env.repo.getSetting('profileName')),
+        'Asha',
+      );
+    },
+  );
 }

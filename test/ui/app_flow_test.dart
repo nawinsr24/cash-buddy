@@ -111,7 +111,13 @@ void main() {
       expect(find.text('English'), findsOneWidget);
       await tapText(tester, 'Use offline');
       expect(find.text('Your details'), findsOneWidget);
-      // mobile or email is needed before going on
+      // name and either mobile or email are needed before going on
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      await tester.enterText(find.byType(TextField).first, 'Asha');
+      await settle(tester);
       expect(
         tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
         isNull,

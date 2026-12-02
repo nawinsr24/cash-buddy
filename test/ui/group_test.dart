@@ -42,6 +42,7 @@ void main() {
     late GroupService service;
     await tester.runAsync(() async {
       env = await newEnv(opening: 1000000);
+      await env.repo.setSetting('profileName', 'Naveen');
       await env.repo.setSetting('accountEmail', 'a@example.com');
       await env.repo.setSetting('accountSession', '{}');
     });
@@ -72,8 +73,7 @@ void main() {
     await wait(tester);
 
     await tapText(tester, 'Show my QR');
-    await tester.enterText(find.byType(TextField), 'Naveen');
-    await tapText(tester, 'OK');
+    expect(find.text('Your name'), findsNothing);
     await wait(tester);
     await tapText(tester, 'Only from today');
     await wait(tester);
