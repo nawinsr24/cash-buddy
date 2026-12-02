@@ -21,7 +21,13 @@ test('invite, deliver, delete; strangers stay out', async () => {
   assert.equal((await send('junk', 'create', { ...ma, join: 't' })).status, 401);
   assert.equal((await send(a, 'create', { ...ma, join: 't' })).status, 200);
   assert.equal((await send(b, 'join', { ...mb, join: 'wrong' })).status, 403);
+  assert.equal((await send(b, 'inspect', { ...mb, join: 'wrong' })).status, 403);
+  assert.equal((await send(b, 'inspect', { ...mb, join: 't' })).status, 200);
+  assert.equal(env.count('members'), 1);
   assert.equal((await send(b, 'join', { ...mb, join: 't' })).status, 200);
+  assert.equal((await send(c, 'join', { ...mb, join: 't' })).status, 409);
+  assert.equal((await send(c, 'inspect', { ...mb, join: 't' })).status, 409);
+  assert.equal((await send(b, 'done', mb)).status, 200);
   // knowing a member's ID is not enough to act as them
   assert.equal((await send(c, 'ack', { ...mb, id: 'x' })).status, 403);
 
@@ -38,6 +44,7 @@ test('invite, deliver, delete; strangers stay out', async () => {
   env.expireInvites();
   const mc = { ...g, member: 'mcarol01' };
   assert.equal((await send(c, 'join', { ...mc, join: 't' })).status, 410);
+  assert.equal((await send(c, 'inspect', { ...mc, join: 't' })).status, 410);
   assert.equal((await send(a, 'invite', { ...ma, join: 't' })).status, 200);
   assert.equal((await send(c, 'join', { ...mc, join: 't' })).status, 200);
 });
@@ -92,6 +99,9 @@ test('restoring a known member reuses its seat even when the home is full', asyn
     assert.equal((await send(account, 'join', { group, member, join })).status, 200);
     if (i === 5) { restoredAccount = account; restoredMember = member; }
   }
+  const newAccount = await session('99', 'in_newmember099');
+  assert.equal((await send(newAccount, 'inspect', { group, member: 'mnewmember', join })).status, 409);
+  assert.equal((await send(restoredAccount, 'inspect', { group, member: restoredMember, join })).status, 200);
   assert.equal((await send(restoredAccount, 'join', { group, member: restoredMember, join })).status, 200);
   const homes = await (await call('/group/mine', { headers: { 'x-session': restoredAccount } })).json();
   assert.deepEqual(homes.homes, [{ groupId: group, memberId: restoredMember }]);

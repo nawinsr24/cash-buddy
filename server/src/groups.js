@@ -45,7 +45,7 @@ export async function groups(request, env, url, who) {
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
 
   // The join token is derived from the group key; only its hash is kept.
-  if (path === 'create' || path === 'join' || path === 'invite') {
+  if (path === 'create' || path === 'join' || path === 'inspect' || path === 'invite') {
     if (typeof body.join !== 'string') return json({ error: 'bad request' }, 400);
     const hash = await sha(body.join);
     const found = await q('SELECT join_hash, join_until FROM groups WHERE id = ?', group).first();
@@ -55,14 +55,17 @@ export async function groups(request, env, url, who) {
         group, hash, now + INVITE).run();
     } else {
       if (!found || found.join_hash !== hash) return json({ error: 'no' }, 403);
-      if (path === 'join') {
+      if (path === 'join' || path === 'inspect') {
         if (found.join_until < now) return json({ error: 'invite expired' }, 410);
+        const existingMember = await q('SELECT account_id FROM members WHERE group_id = ? AND member_id = ?', group, member).first();
+        if (existingMember && existingMember.account_id !== who) return json({ error: 'member belongs to another account' }, 409);
         // Reclaiming this account's existing member id must not count as a
         // seventh seat when a full home is being restored after reinstall.
         const n = await q('SELECT COUNT(*) AS n FROM members WHERE group_id = ? AND member_id <> ?', group, member).first();
         if (n.n >= MAX_MEMBERS) return json({ error: 'full' }, 409);
       }
     }
+    if (path === 'inspect') return json({ ok: true });
     if (path !== 'invite') {
       await q('INSERT OR REPLACE INTO members (group_id, member_id, account_id) VALUES (?, ?, ?)',
         group, member, who).run();
