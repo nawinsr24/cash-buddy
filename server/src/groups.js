@@ -110,6 +110,10 @@ export async function groups(request, env, url, who) {
         "AND missing <> '{}'", group, member).first();
       return json({ news: waiting.n > 0 || asked.n > 0 });
     }
+    case 'members': {
+      const { results } = await q('SELECT member_id AS memberId FROM members WHERE group_id = ? ORDER BY member_id', group).all();
+      return json({ members: results.map(row => row.memberId) });
+    }
     case 'upload': {
       const { id, sealed } = body;
       if (!NOTE.test(id ?? '') || typeof sealed !== 'string' || sealed.length > MAX_NOTE) {
