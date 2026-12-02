@@ -88,6 +88,7 @@ void main() {
     expect(restarted.history(id).length, 2);
     await b.leave();
     expect(await b.open(), isNull);
+    await a.leave(); // The next test reuses this signed-in account.
   }, skip: url == null ? 'needs the local server' : false);
 
   test('spends from before pairing reach the other phone', () async {

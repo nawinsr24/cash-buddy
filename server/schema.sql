@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS groups (
 CREATE TABLE IF NOT EXISTS members (
   group_id TEXT, member_id TEXT, account_id TEXT NOT NULL,
   PRIMARY KEY (group_id, member_id));
+-- A member's slot survives leaving, so only the same account can return.
+CREATE TABLE IF NOT EXISTS group_slots (
+  group_id TEXT NOT NULL, account_id TEXT NOT NULL, member_id TEXT NOT NULL,
+  PRIMARY KEY (group_id, account_id), UNIQUE (group_id, member_id));
+CREATE TABLE IF NOT EXISTS group_state (
+  group_id TEXT PRIMARY KEY, had_pair INTEGER NOT NULL DEFAULT 0,
+  solo_month TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS group_periods (
+  group_id TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
+  PRIMARY KEY (group_id, started_at));
+CREATE TABLE IF NOT EXISTS account_home (
+  account_id TEXT PRIMARY KEY, group_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (
   group_id TEXT, note_id TEXT, sealed TEXT NOT NULL, expires INTEGER NOT NULL,
   PRIMARY KEY (group_id, note_id));

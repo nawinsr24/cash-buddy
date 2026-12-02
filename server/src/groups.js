@@ -5,7 +5,7 @@ import { nudge } from './push.js';
 const DAY = 86400000;
 const KEEP = 90 * DAY;
 const INVITE = DAY;
-const MAX_MEMBERS = 6;
+const MAX_MEMBERS = 2;
 const MAX_NOTE = 20000; // characters
 const ID = /^[A-Za-z0-9_-]{8,64}$/;
 const MEMBER = /^m[A-Za-z0-9_-]{6,32}$/;
@@ -36,13 +36,23 @@ export async function groups(request, env, url, who, ctx) {
   const body = request.method === 'POST'
     ? await request.json().catch(() => ({})) : {};
   const group = body.group ?? url.searchParams.get('group') ?? '';
-  const member = body.member ?? url.searchParams.get('member') ?? '';
+  let member = body.member ?? url.searchParams.get('member') ?? '';
   if (!ID.test(group) || !MEMBER.test(member)) {
     return json({ error: 'bad request' }, 400);
   }
   const path = url.pathname.slice('/group/'.length);
   const db = env.DB;
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
+  let claimedNow = false;
+  const claimAccount = async () => {
+    const inserted = await q('INSERT OR IGNORE INTO account_home (account_id, group_id) VALUES (?, ?)', who, group).run();
+    claimedNow = inserted.meta.changes > 0;
+    const claim = await q('SELECT group_id FROM account_home WHERE account_id = ?', who).first();
+    return claim?.group_id === group;
+  };
+  const undoClaim = async () => {
+    if (claimedNow) await q('DELETE FROM account_home WHERE account_id = ? AND group_id = ?', who, group).run();
+  };
   const notifyLater = async (message) => {
     const task = nudge(env, group, member, now, message);
     if (ctx?.waitUntil) ctx.waitUntil(task);
@@ -54,26 +64,57 @@ export async function groups(request, env, url, who, ctx) {
     if (typeof body.join !== 'string') return json({ error: 'bad request' }, 400);
     const hash = await sha(body.join);
     const found = await q('SELECT join_hash, join_until FROM groups WHERE id = ?', group).first();
+    if (path === 'create' || path === 'join') {
+      const elsewhere = await q('SELECT group_id FROM members WHERE account_id = ? AND group_id <> ? LIMIT 1', who, group).first();
+      if (elsewhere) return json({ error: 'already in a home' }, 409);
+    }
     if (path === 'create') {
       if (found) return json({ error: 'taken' }, 409);
-      await q('INSERT INTO groups (id, join_hash, join_until) VALUES (?, ?, ?)',
-        group, hash, now + INVITE).run();
+      if (!await claimAccount()) return json({ error: 'already in a home' }, 409);
+      try {
+        await q('INSERT INTO groups (id, join_hash, join_until) VALUES (?, ?, ?)',
+          group, hash, now + INVITE).run();
+        await q('INSERT INTO group_state (group_id) VALUES (?)', group).run();
+        await q('INSERT INTO group_slots (group_id, account_id, member_id) VALUES (?, ?, ?)', group, who, member).run();
+      } catch (error) { await undoClaim(); throw error; }
     } else {
       if (!found || found.join_hash !== hash) return json({ error: 'no' }, 403);
       if (path === 'join' || path === 'inspect') {
         if (found.join_until < now) return json({ error: 'invite expired' }, 410);
-        const existingMember = await q('SELECT account_id FROM members WHERE group_id = ? AND member_id = ?', group, member).first();
-        if (existingMember && existingMember.account_id !== who) return json({ error: 'member belongs to another account' }, 409);
-        // Reclaiming this account's existing member id must not count as a
-        // seventh seat when a full home is being restored after reinstall.
-        const n = await q('SELECT COUNT(*) AS n FROM members WHERE group_id = ? AND member_id <> ?', group, member).first();
-        if (n.n >= MAX_MEMBERS) return json({ error: 'full' }, 409);
+        const ownSlot = await q('SELECT member_id FROM group_slots WHERE group_id = ? AND account_id = ?', group, who).first();
+        if (ownSlot) member = ownSlot.member_id;
+        else {
+          const occupied = await q('SELECT account_id FROM group_slots WHERE group_id = ? AND member_id = ?', group, member).first();
+          if (occupied && occupied.account_id !== `legacy:${member}`) return json({ error: 'member belongs to another account' }, 409);
+          if (!occupied) {
+            const n = await q('SELECT COUNT(*) AS n FROM group_slots WHERE group_id = ?', group).first();
+            if (n.n >= MAX_MEMBERS) return json({ error: 'full' }, 409);
+          }
+        }
+        if (path === 'join') {
+          if (!await claimAccount()) return json({ error: 'already in a home' }, 409);
+          if (!ownSlot) {
+            const reclaimed = await q('UPDATE group_slots SET account_id = ? WHERE group_id = ? AND member_id = ? AND account_id = ?', who, group, member, `legacy:${member}`).run();
+            if (!reclaimed.meta.changes) {
+              const reserved = await q('INSERT OR IGNORE INTO group_slots (group_id, account_id, member_id) SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM group_slots WHERE group_id = ?) < ?', group, who, member, group, MAX_MEMBERS).run();
+              if (!reserved.meta.changes) { await undoClaim(); return json({ error: 'full' }, 409); }
+            }
+          }
+        }
       }
     }
-    if (path === 'inspect') return json({ ok: true });
+    if (path === 'inspect') return json({ ok: true, member });
     if (path !== 'invite') {
       await q('INSERT OR REPLACE INTO members (group_id, member_id, account_id) VALUES (?, ?, ?)',
         group, member, who).run();
+      if (path === 'join') {
+        const active = await q('SELECT COUNT(*) AS n FROM members WHERE group_id = ?', group).first();
+        if (active.n === MAX_MEMBERS) {
+          await q("UPDATE group_state SET had_pair = 1, solo_month = '' WHERE group_id = ?", group).run();
+          await q('INSERT OR IGNORE INTO group_periods (group_id, started_at) SELECT ?, MAX(?, COALESCE((SELECT MAX(started_at) + 1 FROM group_periods WHERE group_id = ?), 0)) WHERE NOT EXISTS (SELECT 1 FROM group_periods WHERE group_id = ? AND ended_at IS NULL)', group, now, group, group).run();
+        }
+        await q('INSERT OR IGNORE INTO waiting (group_id, note_id, member_id) SELECT group_id, note_id, ? FROM notes WHERE group_id = ? AND expires >= ?', member, group, now).run();
+      }
     }
   }
 
@@ -86,13 +127,16 @@ export async function groups(request, env, url, who, ctx) {
       return json({ ok: true });
     case 'join':
       await notifyLater('A member joined your shared home.');
-      return json({ ok: true });
+      return json({ ok: true, member });
     case 'invite': // opens the invitation for another day
       await q('UPDATE groups SET join_until = ? WHERE id = ?', now + INVITE, group).run();
       return json({ ok: true });
     case 'leave':
       await notifyLater('A member left your shared home.');
       await q('DELETE FROM members WHERE group_id = ? AND member_id = ?', group, member).run();
+      await q('DELETE FROM account_home WHERE account_id = ? AND group_id = ?', who, group).run();
+      await q('UPDATE group_state SET solo_month = ? WHERE group_id = ? AND had_pair = 1', new Date(now).toISOString().slice(0, 7), group).run();
+      await q('UPDATE group_periods SET ended_at = ? WHERE group_id = ? AND ended_at IS NULL', now, group).run();
       await q('DELETE FROM waiting WHERE group_id = ? AND member_id = ?', group, member).run();
       await q('DELETE FROM push WHERE group_id = ? AND member_id = ?', group, member).run();
       return json({ ok: true });
@@ -117,7 +161,9 @@ export async function groups(request, env, url, who, ctx) {
     }
     case 'members': {
       const { results } = await q('SELECT member_id AS memberId FROM members WHERE group_id = ? ORDER BY member_id', group).all();
-      return json({ members: results.map(row => row.memberId) });
+      const state = await q('SELECT had_pair, solo_month FROM group_state WHERE group_id = ?', group).first();
+      const periods = await q('SELECT started_at AS startedAt, ended_at AS endedAt FROM group_periods WHERE group_id = ? ORDER BY started_at', group).all();
+      return json({ members: results.map(row => row.memberId), hadPair: state?.had_pair === 1, soloMonth: state?.solo_month ?? '', periods: periods.results });
     }
     case 'upload': {
       const { id, sealed } = body;

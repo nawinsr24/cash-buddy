@@ -27,6 +27,7 @@ test('invite, deliver, delete; strangers stay out', async () => {
   assert.equal((await send(b, 'join', { ...mb, join: 't' })).status, 200);
   assert.equal((await send(c, 'join', { ...mb, join: 't' })).status, 409);
   assert.equal((await send(c, 'inspect', { ...mb, join: 't' })).status, 409);
+  assert.equal((await send(c, 'join', { ...g, member: 'mcarol01', join: 't' })).status, 409);
   assert.equal((await send(b, 'done', mb)).status, 200);
   // knowing a member's ID is not enough to act as them
   assert.equal((await send(c, 'ack', { ...mb, id: 'x' })).status, 403);
@@ -46,7 +47,7 @@ test('invite, deliver, delete; strangers stay out', async () => {
   assert.equal((await send(c, 'join', { ...mc, join: 't' })).status, 410);
   assert.equal((await send(c, 'inspect', { ...mc, join: 't' })).status, 410);
   assert.equal((await send(a, 'invite', { ...ma, join: 't' })).status, 200);
-  assert.equal((await send(c, 'join', { ...mc, join: 't' })).status, 200);
+  assert.equal((await send(c, 'join', { ...mc, join: 't' })).status, 409);
 });
 
 test('a good sign-in can be renewed, a bad one cannot', async () => {
@@ -66,7 +67,7 @@ test('home recovery lists only the signed-in account opaque memberships', async 
     group, member, join: 'key-proof',
   });
   assert.equal((await create(alice, 'home-alice-01', 'malice01')).status, 200);
-  assert.equal((await create(alice, 'home-alice-02', 'malice02')).status, 200);
+  assert.equal((await create(alice, 'home-alice-02', 'malice02')).status, 409);
   assert.equal((await create(bob, 'home-bob--001', 'mbob0001')).status, 200);
 
   const mine = (who) => call('/group/mine', { headers: { 'x-session': who } });
@@ -76,7 +77,6 @@ test('home recovery lists only the signed-in account opaque memberships', async 
   assert.deepEqual(await response.json(), {
     homes: [
       { groupId: 'home-alice-01', memberId: 'malice01' },
-      { groupId: 'home-alice-02', memberId: 'malice02' },
     ],
   });
   assert.equal((await mine(bob)).status, 200);
@@ -86,46 +86,91 @@ test('home recovery lists only the signed-in account opaque memberships', async 
   assert.equal((await call('/group/mine', { method: 'POST', headers: { 'x-session': alice } })).status, 405);
 });
 
-test('leaving one of multiple homes preserves the remaining members and their older entries', async () => {
+test('leaving preserves shared entries and allows a new home without admitting a third person to the old home', async () => {
   const owner = await session('71', 'in_multiowner071');
   const partner = await session('72', 'in_multipartner72');
   const first = { group: 'home-multi-001', member: 'mowner071' };
   const second = { group: 'home-multi-002', member: 'mowner072' };
   const other = { group: first.group, member: 'mpartner72' };
   assert.equal((await send(owner, 'create', { ...first, join: 'proof-1' })).status, 200);
-  assert.equal((await send(owner, 'create', { ...second, join: 'proof-2' })).status, 200);
   assert.equal((await send(partner, 'join', { ...other, join: 'proof-1' })).status, 200);
   const mine = async (who) => (await (await call('/group/mine', { headers: { 'x-session': who } })).json()).homes;
-  assert.equal((await mine(owner)).length, 2);
+  assert.equal((await mine(owner)).length, 1);
   const note = { ...first, id: 'mowner071.0:1', sealed: 'OLDER_SHARED_ENTRY' };
   assert.equal((await send(owner, 'upload', note)).status, 200);
   assert.equal((await send(owner, 'leave', first)).status, 200);
-  assert.deepEqual(await mine(owner), [{ groupId: second.group, memberId: second.member }]);
-  assert.deepEqual(await (await call(`/group/members?group=${first.group}&member=${other.member}`, { headers: { 'x-session': partner } })).json(), { members: [other.member] });
+  assert.deepEqual(await mine(owner), []);
+  const solo = await (await call(`/group/members?group=${first.group}&member=${other.member}`, { headers: { 'x-session': partner } })).json();
+  assert.deepEqual(solo.members, [other.member]);
+  assert.equal(solo.hadPair, true);
+  assert.equal(solo.soloMonth, new Date().toISOString().slice(0, 7));
+  assert.equal(solo.periods.length, 1);
+  assert.ok(solo.periods[0].endedAt);
   assert.equal((await call(`/group/members?group=${first.group}&member=${first.member}`, { headers: { 'x-session': owner } })).status, 403);
   assert.deepEqual(await (await call(`/group/fetch?group=${first.group}&member=${other.member}`, { headers: { 'x-session': partner } })).json(), ['OLDER_SHARED_ENTRY']);
   assert.equal((await send(partner, 'ack', { ...other, id: note.id })).status, 200);
   assert.equal((await send(partner, 'upload', { ...other, id: 'mpartner72.0:1', sealed: 'NEW_SHARED_ENTRY' })).status, 200);
-  assert.deepEqual(await (await call(`/group/members?group=${second.group}&member=${second.member}`, { headers: { 'x-session': owner } })).json(), { members: [second.member] });
+  assert.equal((await send(owner, 'create', { ...second, join: 'proof-2' })).status, 200);
+  const pending = await (await call(`/group/members?group=${second.group}&member=${second.member}`, { headers: { 'x-session': owner } })).json();
+  assert.deepEqual(pending.members, [second.member]);
+  assert.equal(pending.hadPair, false);
+  assert.deepEqual(pending.periods, []);
 });
 
-test('restoring a known member reuses its seat even when the home is full', async () => {
+test('the same person reclaims their reserved slot after leaving', async () => {
   const owner = await session('31', 'in_owner000031');
   const group = 'home-restore-001';
   const join = 'restore-key-proof';
   assert.equal((await send(owner, 'create', { group, member: 'mowner01', join })).status, 200);
-  let restoredAccount;
-  let restoredMember;
-  for (let i = 1; i <= 5; i++) {
-    const account = await session(String(31 + i), `in_restore${String(i).padStart(4, '0')}`);
-    const member = `mrestore${i}`;
-    assert.equal((await send(account, 'join', { group, member, join })).status, 200);
-    if (i === 5) { restoredAccount = account; restoredMember = member; }
-  }
+  const restoredAccount = await session('32', 'in_restore0001');
+  const restoredMember = 'mrestore1';
+  assert.equal((await send(restoredAccount, 'join', { group, member: restoredMember, join })).status, 200);
+  assert.equal((await send(restoredAccount, 'leave', { group, member: restoredMember })).status, 200);
+  assert.equal((await send(owner, 'upload', { group, member: 'mowner01', id: 'mowner01.0:1', sealed: 'WHILE_AWAY' })).status, 200);
   const newAccount = await session('99', 'in_newmember099');
   assert.equal((await send(newAccount, 'inspect', { group, member: 'mnewmember', join })).status, 409);
-  assert.equal((await send(restoredAccount, 'inspect', { group, member: restoredMember, join })).status, 200);
-  assert.equal((await send(restoredAccount, 'join', { group, member: restoredMember, join })).status, 200);
+  assert.equal((await send(restoredAccount, 'inspect', { group, member: 'mnewid001', join })).status, 200);
+  const rejoin = await send(restoredAccount, 'join', { group, member: 'mnewid001', join });
+  assert.equal(rejoin.status, 200);
+  assert.equal((await rejoin.json()).member, restoredMember);
+  assert.deepEqual(await (await call(`/group/fetch?group=${group}&member=${restoredMember}`, { headers: { 'x-session': restoredAccount } })).json(), ['WHILE_AWAY']);
+  const membership = await (await call(`/group/members?group=${group}&member=${restoredMember}`, { headers: { 'x-session': restoredAccount } })).json();
+  assert.equal(membership.periods.length, 2);
+  assert.ok(membership.periods[0].endedAt);
+  assert.equal(membership.periods[1].endedAt, null);
   const homes = await (await call('/group/mine', { headers: { 'x-session': restoredAccount } })).json();
   assert.deepEqual(homes.homes, [{ groupId: group, memberId: restoredMember }]);
+});
+
+test('concurrent requests cannot link one account to two homes or admit a third member', async () => {
+  const owner = await session('181', 'in_owner000181');
+  const partner = await session('182', 'in_partner00182');
+  const third = await session('183', 'in_third000183');
+  const [first, second] = await Promise.all([
+    send(owner, 'create', { group:'home-race-001', member:'mowner181', join:'proof-a' }),
+    send(owner, 'create', { group:'home-race-002', member:'mowner182', join:'proof-b' }),
+  ]);
+  assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+  const chosen = first.status === 200 ? { group:'home-race-001', join:'proof-a' } : { group:'home-race-002', join:'proof-b' };
+  const [joinOne, joinTwo] = await Promise.all([
+    send(partner, 'join', { ...chosen, member:'mpartner182' }),
+    send(third, 'join', { ...chosen, member:'mthird183' }),
+  ]);
+  assert.deepEqual([joinOne.status, joinTwo.status].sort(), [200, 409]);
+});
+
+test('a departed person can reclaim a migrated slot but a new account cannot take it', async () => {
+  const owner = await session('191', 'in_owner00191');
+  const former = await session('192', 'in_former0192');
+  const newcomer = await session('193', 'in_newcomer193');
+  const home = { group: 'home-legacy-001', join: 'legacy-proof' };
+  assert.equal((await send(owner, 'create', { ...home, member: 'mowner191' })).status, 200);
+  assert.equal((await send(former, 'join', { ...home, member: 'mformer192' })).status, 200);
+  assert.equal((await send(former, 'leave', { ...home, member: 'mformer192' })).status, 200);
+  await env.DB.prepare('UPDATE group_slots SET account_id=? WHERE group_id=? AND member_id=?')
+    .bind('legacy:mformer192', home.group, 'mformer192').run();
+  assert.equal((await send(newcomer, 'join', { ...home, member: 'mnewcomer193' })).status, 409);
+  assert.equal((await send(former, 'inspect', { ...home, member: 'mformer192' })).status, 200);
+  assert.equal((await send(former, 'join', { ...home, member: 'mformer192' })).status, 200);
+  assert.equal((await env.DB.prepare('SELECT account_id FROM group_slots WHERE group_id=? AND member_id=?').bind(home.group, 'mformer192').first()).account_id, '192');
 });
