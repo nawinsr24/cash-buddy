@@ -40,6 +40,14 @@ test('a new note nudges only the other phone, without its content', async () => 
   await send(a, 'done', ma);
   await send(a, 'done', ma); // a later change is never dropped
   assert.deepEqual(nudges.map((n) => n.token), ['bob-phone', 'bob-phone']);
+  const pending = [];
+  const quick = await call('/group/done', {
+    method: 'POST', headers: { 'x-session': a }, body: JSON.stringify(ma),
+  }, { waitUntil: task => pending.push(task) });
+  assert.equal(quick.status, 200);
+  assert.equal(pending.length, 1); // Firebase delivery runs after the API reply.
+  await Promise.all(pending);
+  assert.equal(nudges.length, 3);
   assert.doesNotMatch(JSON.stringify(nudges), /LOCKED-TEXT|malice|group-push/);
   delete env.FCM_SERVICE_ACCOUNT;
 });

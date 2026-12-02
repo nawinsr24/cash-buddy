@@ -167,7 +167,7 @@ async function admin(request, env, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // The web build calls from another address.
     const cors = { 'access-control-allow-origin': '*' };
@@ -192,7 +192,7 @@ export default {
     }
     if (url.pathname.startsWith('/group/')) {
       const who = await sessionAccount(request, env);
-      return who ? groups(request, env, url, who) : json({ error: 'sign in' }, 401);
+      return who ? groups(request, env, url, who, ctx) : json({ error: 'sign in' }, 401);
     }
     if (url.pathname.startsWith('/admin/')) return admin(request, env, url);
     return json({ error: 'not found' }, 404);

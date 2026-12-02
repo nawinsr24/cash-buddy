@@ -54,7 +54,7 @@ export async function token(claims = {}, key = google.privateKey) {
   return `${head}.${body}.${sig}`;
 }
 
-export const call = (path, init) => server.fetch(new Request(`http://x${path}`, init), env);
+export const call = (path, init, ctx) => server.fetch(new Request(`http://x${path}`, init), env, ctx);
 export const signIn = async (device, idToken, consent = 1) => call('/signin', {
   method: 'POST', body: JSON.stringify({ device, idToken, consent }),
 });

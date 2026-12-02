@@ -31,7 +31,7 @@ const sha = async (s) => hex(
   await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
 
 /** who: the signed-in account, already checked and not blocked. */
-export async function groups(request, env, url, who) {
+export async function groups(request, env, url, who, ctx) {
   const now = Date.now();
   const body = request.method === 'POST'
     ? await request.json().catch(() => ({})) : {};
@@ -43,6 +43,11 @@ export async function groups(request, env, url, who) {
   const path = url.pathname.slice('/group/'.length);
   const db = env.DB;
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
+  const notifyLater = async (message) => {
+    const task = nudge(env, group, member, now, message);
+    if (ctx?.waitUntil) ctx.waitUntil(task);
+    else await task; // deterministic local tests and direct invocation
+  };
 
   // The join token is derived from the group key; only its hash is kept.
   if (path === 'create' || path === 'join' || path === 'inspect' || path === 'invite') {
@@ -80,13 +85,13 @@ export async function groups(request, env, url, who) {
     case 'create':
       return json({ ok: true });
     case 'join':
-      await nudge(env, group, member, now, 'A member joined your shared home.');
+      await notifyLater('A member joined your shared home.');
       return json({ ok: true });
     case 'invite': // opens the invitation for another day
       await q('UPDATE groups SET join_until = ? WHERE id = ?', now + INVITE, group).run();
       return json({ ok: true });
     case 'leave':
-      await nudge(env, group, member, now, 'A member left your shared home.');
+      await notifyLater('A member left your shared home.');
       await q('DELETE FROM members WHERE group_id = ? AND member_id = ?', group, member).run();
       await q('DELETE FROM waiting WHERE group_id = ? AND member_id = ?', group, member).run();
       await q('DELETE FROM push WHERE group_id = ? AND member_id = ?', group, member).run();
@@ -101,7 +106,7 @@ export async function groups(request, env, url, who) {
       return json({ ok: true });
     }
     case 'done': // the sender has finished uploading: tell the others now
-      await nudge(env, group, member, now);
+      await notifyLater();
       return json({ ok: true });
     case 'news': { // the cheap "anything new for me?" check
       const waiting = await q('SELECT COUNT(*) AS n FROM waiting WHERE group_id = ? AND member_id = ?',
